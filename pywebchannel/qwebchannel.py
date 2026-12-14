@@ -139,7 +139,12 @@ class QObject:
         # callbacks that an earlier callback disconnected during this emission.
         for callback in list(callbacks):
             if callback in callbacks:
-                callback(*signalArgs)
+                # A failing callback must not keep the other callbacks, or the
+                # rest of a property update, from running.
+                try:
+                    callback(*signalArgs)
+                except Exception:
+                    logger.exception("Callback %r of signal %s raised", callback, signalName)
 
     def _propertyUpdate(self, signals: Message, propertyMap: Message) -> None:
         # update property cache
