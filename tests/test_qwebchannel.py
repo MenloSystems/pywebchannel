@@ -396,40 +396,90 @@ def emit(channel, signalIndex, *args):
     )
 
 
+def fail(*args):
+    raise ValueError("callback failed")
+
+
+def userListUpdate(objectName, userList):
+    """The entry of one object in a propertyUpdate message."""
+    return {
+        "object": objectName,
+        "signals": {str(USERLIST_CHANGED_INDEX): []},
+        "properties": {"0": userList},
+    }
+
+
 def test_idle_is_sent_when_a_notify_callback_raises():
     """
     @scenario A property notify callback fails
     @given An initialized channel with a notify callback that raises
     @when  A property update arrives
-    @then  The error propagates, but idle is still sent
+    @then  The error is logged, and idle is still sent
     """
     # GIVEN: The notify callback raises.
     channel, transport = make_channel({"chatserver": CHATSERVER})
     chatserver = channel.objects["chatserver"]
-
-    def fail(*args):
-        raise ValueError("callback failed")
-
     chatserver.userListChanged.connect(fail)
     transport.messages.clear()
 
     # WHEN: A property update arrives.
-    with pytest.raises(ValueError):
-        channel.message_received(
-            {
-                "type": MsgType.propertyUpdate,
-                "data": [
-                    {
-                        "object": "chatserver",
-                        "signals": {str(USERLIST_CHANGED_INDEX): []},
-                        "properties": {"0": ["bob"]},
-                    }
-                ],
-            }
-        )
+    channel.message_received(
+        {"type": MsgType.propertyUpdate, "data": [userListUpdate("chatserver", ["bob"])]}
+    )
 
     # THEN: The server is told that the client is idle again.
     assert [m["type"] for m in transport.messages] == [MsgType.idle]
+
+
+def test_callbacks_after_a_raising_callback_still_run(caplog):
+    """
+    @scenario A signal callback fails
+    @given A signal with a callback that raises, and a second callback after it
+    @when  The signal is emitted
+    @then  The second callback runs, and the error is logged
+    """
+    # GIVEN: The first callback raises, the second one records its call.
+    channel, _ = make_channel({"chatserver": CHATSERVER})
+    chatserver = channel.objects["chatserver"]
+    seen = []
+    chatserver.newMessage.connect(fail)
+    chatserver.newMessage.connect(lambda *args: seen.append(args))
+
+    # WHEN: The signal is emitted.
+    emit(channel, NEW_MESSAGE_INDEX, "12:00", "hi")
+
+    # THEN: The second callback ran, and the log holds the error.
+    assert seen == [("12:00", "hi")]
+    assert [r.exc_info[0] for r in caplog.records] == [ValueError]
+
+
+def test_later_objects_of_a_property_update_are_updated_when_a_callback_raises():
+    """
+    @scenario A notify callback fails in a property update of several objects
+    @given Two objects, and a notify callback of the first one that raises
+    @when  A property update of both objects arrives
+    @then  The second object gets its new value and its notify callback runs
+    """
+    # GIVEN: The notify callback of the first object raises, the one of the
+    # second object records its call.
+    channel, _ = make_channel({"first": CHATSERVER, "second": CHATSERVER})
+    first = channel.objects["first"]
+    second = channel.objects["second"]
+    seen = []
+    first.userListChanged.connect(fail)
+    second.userListChanged.connect(lambda *args: seen.append(second.userList))
+
+    # WHEN: A property update of both objects arrives.
+    channel.message_received(
+        {
+            "type": MsgType.propertyUpdate,
+            "data": [userListUpdate("first", ["bob"]), userListUpdate("second", ["carol"])],
+        }
+    )
+
+    # THEN: The second object has its new value, and its callback ran.
+    assert second.userList == ["carol"]
+    assert seen == [["carol"]]
 
 
 def test_callback_disconnected_during_emission_is_not_called():
